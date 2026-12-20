@@ -12,6 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 from random import Random
 
+from .actor_budget import ACTOR_BUDGETS, DEFAULT_ACTOR_DECISIONS
 from .v3.types import Context
 
 
@@ -30,6 +31,8 @@ class Workload:
 
 @dataclass(frozen=True)
 class PaperProtocol:
+    max_actor_decisions: int = DEFAULT_ACTOR_DECISIONS
+    actor_budget_comparison: tuple[int | None, ...] = ACTOR_BUDGETS
     capacity_tokens: int = 800
     source_memories: int = 64
     max_exposed_records: int = 2
@@ -73,6 +76,8 @@ class PaperProtocol:
     )
 
     def validate(self) -> None:
+        if self.max_actor_decisions != DEFAULT_ACTOR_DECISIONS or self.actor_budget_comparison != ACTOR_BUDGETS:
+            raise ValueError("actor decision budgets differ from the experiment design")
         if len(self.candidate_counts) != len(self.new_pairs_per_bank):
             raise ValueError("search schedule lengths differ")
         if self.candidate_counts[-1] != 1:

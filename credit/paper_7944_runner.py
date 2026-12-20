@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from .paper_7944_preflight import inspect as inspect_preflight
 from .paper_7944_protocol import (
@@ -29,6 +30,40 @@ from .v3.selection import BankSelector, Ledger, screen_banks
 from .v3.types import Context, Episode, Memory
 
 
+class PairCollector(Protocol):
+    def __call__(self, bank: tuple[str, ...], count: int, stage: int, /, *,
+                 actor_budget: int) -> list[DevelopmentPair]: ...
+
+
+def _check_actor_requests(ledger: PhysicalRequestLedger, ids: tuple[str, ...]) -> int:
+    """Audit each branch separately. Failed attempts and non-Actor requests cost no turns."""
+    decisions = 0
+    for uid in ids:
+        if uid not in ledger:
+            raise ValueError("missing physical request for Actor budget audit")
+        request = ledger[uid]
+        if request.provider not in {"actor", "secondary_actor"}:
+            continue
+        if request.provider != "actor" or request.status not in {"ok", "failed"}:
+            raise ValueError("unexpected Actor or unknown request status in primary run")
+        decisions += int(request.status == "ok")
+    if not 1 <= decisions <= PAPER_7944.max_actor_decisions:
+        raise ValueError("registered episode has no Actor decision or exceeds its budget")
+    return decisions
+
+
+@dataclass
+class _RegisteredExecutor:
+    adapter: object
+    ledger: PhysicalRequestLedger
+
+    def run(self, context, exposure, *, slots=None):
+        episode = self.adapter.run(context, exposure, slots=slots,
+                                   actor_budget=PAPER_7944.max_actor_decisions)
+        _check_actor_requests(self.ledger, episode.request_ids)
+        return episode
+
+
 @dataclass
 class RegisteredInputs:
     workload: str
@@ -45,7 +80,7 @@ class RegisteredInputs:
     executor: object
     development_factory: Callable[[str, str, int], Context]
     screening_contexts: dict[str, tuple[Context, ...]]
-    acquire_pairs: Callable[[tuple[str, ...], int, int], list]
+    acquire_pairs: PairCollector
     rank: Callable[[tuple[str, ...], list], float]
     catalogs: dict[str, tuple[Context, ...]]
     residual_weights: dict[str, float]
@@ -130,9 +165,10 @@ def run_registered(inputs: RegisteredInputs) -> dict:
               spec.protected_guards, "test": spec.test_episodes}
     ledger = Ledger(limits, request_ledger=inputs.request_ledger,
                     require_request_ids=True)
+    executor = _RegisteredExecutor(inputs.executor, inputs.request_ledger)
     mixture = {guard: 1 / spec.protected_guards for guard in inputs.catalogs}
     selector = BankSelector(inputs.memories, (ensemble,), inputs.gate, retriever,
-                            factory, inputs.executor, ledger, mixture=mixture,
+                            factory, executor, ledger, mixture=mixture,
                             capacity=PAPER_7944.capacity_tokens,
                             radius=PAPER_7944.mixture_l1_radius,
                             cost_penalty=PAPER_7944.storage_penalty_per_token,
@@ -147,7 +183,8 @@ def run_registered(inputs: RegisteredInputs) -> dict:
     used_branch_requests = set()
 
     def acquire_verified(bank, count, stage):
-        rows = list(inputs.acquire_pairs(bank, count, stage))
+        rows = list(inputs.acquire_pairs(bank, count, stage,
+                                         actor_budget=PAPER_7944.max_actor_decisions))
         for row in rows:
             if (not isinstance(row, DevelopmentPair) or
                     row.candidate_bank != bank or
@@ -164,9 +201,8 @@ def run_registered(inputs: RegisteredInputs) -> dict:
                 raise ValueError("development branches reused a physical request ID")
             for branch, branch_ids in (("candidate", row.candidate_request_ids),
                                        ("incumbent", row.incumbent_request_ids)):
+                _check_actor_requests(inputs.request_ledger, branch_ids)
                 for request_id in branch_ids:
-                    if request_id not in inputs.request_ledger:
-                        raise ValueError("development execution lacks a physical request record")
                     request = inputs.request_ledger[request_id]
                     if (not request.origin_stage.startswith("halving") or
                             request.bank_pair != row.bank_pair_id or
@@ -185,13 +221,14 @@ def run_registered(inputs: RegisteredInputs) -> dict:
     test = []
     for context in inputs.test_contexts:
         exposure = selector.exposures(context, bank)
-        episode = ledger.execute("test", inputs.executor, context, exposure)
+        episode = ledger.execute("test", executor, context, exposure)
         if not episode.replay_valid:
             raise ValueError("unsafe final-test execution cannot be reported")
         test.append(episode.outcome)
     inputs.output_directory.mkdir(parents=True, exist_ok=True)
     inputs.request_ledger.save(inputs.output_directory / "physical_requests.jsonl")
     return {"workload": inputs.workload, "final_bank": bank,
+            "actor_budget": PAPER_7944.max_actor_decisions,
             "screened_banks": len(screening["banks"]),
             "development_pairs": halving["development_pair_count"],
             "switch": switch, "final_test_episodes": len(test),

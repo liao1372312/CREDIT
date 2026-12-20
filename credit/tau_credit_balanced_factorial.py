@@ -11,7 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from .tau_credit_runner import POOL_ROOT, ROOT, digest, run_episode
+from .tau_credit_runner import MAX_ACTOR_STEPS, POOL_ROOT, ROOT, digest, run_episode
 
 
 PROTOCOL = "tau-original-CREDIT-balanced-factorial-dev-v1"
@@ -119,6 +119,7 @@ def summarize(rows: list[dict], planned: int) -> dict:
     return {
         "scope": "balanced randomized development factorial over full candidate pools; descriptive only",
         "protocol": PROTOCOL,
+        "actor_budget": MAX_ACTOR_STEPS,
         "planned_episodes": planned,
         "completed_episodes": len(completed),
         "failed_latest_cells": len(failed),
@@ -248,6 +249,7 @@ def main() -> None:
     frozen = {
         "protocol": PROTOCOL,
         "status": "frozen before collection",
+        "actor_budget": MAX_ACTOR_STEPS,
         "model_requested": "inherited from tau_credit_protocol_v1",
         "actor_temperature": 0,
         "actor_top_p": "unset; provider default",
@@ -266,7 +268,8 @@ def main() -> None:
     }
     if protocol_path.exists():
         prior = json.loads(protocol_path.read_text())
-        if prior.get("schedule_sha256") != frozen["schedule_sha256"]:
+        if (prior.get("schedule_sha256") != frozen["schedule_sha256"] or
+                prior.get("actor_budget") != MAX_ACTOR_STEPS):
             raise RuntimeError("existing frozen schedule differs from current code or pool")
     else:
         write_json(protocol_path, frozen)
@@ -275,6 +278,8 @@ def main() -> None:
     attempts = []
     if episodes_path.exists():
         attempts = [json.loads(line) for line in episodes_path.read_text().splitlines() if line.strip()]
+        if any(row.get("actor_budget") != MAX_ACTOR_STEPS for row in attempts):
+            raise ValueError("cannot resume episodes with a different or unknown Actor budget")
     latest = {}
     for row in attempts:
         latest[row["run_id"]] = row
@@ -286,7 +291,8 @@ def main() -> None:
                 continue
             attempts_for_cell = 0
             while attempts_for_cell <= args.retries:
-                base = {**spec, "attempt_number": int((previous or {}).get("attempt_number", 0)) + 1}
+                base = {**spec, "actor_budget": MAX_ACTOR_STEPS,
+                        "attempt_number": int((previous or {}).get("attempt_number", 0)) + 1}
                 pair_uids = set(spec["pair_uids"])
                 pool = json.loads((POOL_ROOT / f"{spec['workload']}_memory_pool_64.json").read_text())
                 memory_by_uid = {item["uid"]: item for item in pool}

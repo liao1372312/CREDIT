@@ -21,6 +21,7 @@ import numpy as np
 from scipy.stats import binomtest
 
 from .emp_binding_agent import QwenJSONAgent
+from .actor_budget import DEFAULT_ACTOR_DECISIONS
 from .toolsandbox_local_v3 import (
     MODEL, UPSTREAM, family, fingerprint, initial_job, install_local_clock,
     local_scenarios, memory_from, run_batch, upstream_imports, write,
@@ -136,7 +137,8 @@ def main() -> None:
     trajectories = make_trajectories(future)
     upstream_sources = {str(path.relative_to(args.upstream)): digest(path)
                         for path in args.upstream.rglob("*.py")}
-    source_names = ["toolsandbox_m.py", "toolsandbox_local_v3.py", "emp_binding_agent.py"]
+    source_names = ["toolsandbox_m.py", "toolsandbox_local_v3.py", "actor_budget.py",
+                    "emp_binding_agent.py"]
     protocol = {"suite": "ToolSandbox-M chronological multi-session subset",
         "upstream_directory": str(args.upstream.resolve()),
         "upstream_commit": "c8571d7854316d2e1c5f288e59fe1e34e53f6dd1",
@@ -145,7 +147,7 @@ def main() -> None:
         "source_sha256": {name: digest(Path(__file__).with_name(name)) for name in source_names},
         "history": history, "future": future, "trajectories": trajectories,
         "clock": clock, "methods": list(METHODS), "memory_capacity": 2,
-        "maximum_tool_calls_per_session": 8, "maximum_actor_turns": 16,
+        "maximum_tool_calls_per_session": 8, "maximum_actor_turns": DEFAULT_ACTOR_DECISIONS,
         "session_state": "original scenario state restored independently for every session",
         "memory_state": "persistent within each two-session trajectory; update only after scoring",
         "CREDIT_mode": "ToolSandbox adapter: causal-weighted semantic support and online post-score insertion",

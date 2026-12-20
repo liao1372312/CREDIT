@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path
 
-from .tau_credit_runner import POOL_ROOT, ROOT, digest, install_tau_imports, run_episode
+from .tau_credit_runner import MAX_ACTOR_STEPS, POOL_ROOT, ROOT, digest, install_tau_imports, run_episode
 
 
 STOP = set("a an and are as at be by can could do for from get how i in is it me my of on or please the this to want with would you your".split())
@@ -89,6 +89,8 @@ def main() -> None:
         for line in saved_path.read_text().splitlines():
             if line.strip():
                 row = json.loads(line)
+                if row.get("actor_budget") != MAX_ACTOR_STEPS:
+                    raise ValueError("existing pilot has a different or unknown actor budget")
                 saved[row["run_id"]] = row
     results = []
     halt_collection = False
@@ -109,6 +111,7 @@ def main() -> None:
                     if previous and previous["status"] == "completed":
                         results.append(saved[run_id]); continue
                     base = {
+                        "actor_budget": MAX_ACTOR_STEPS,
                         "run_id": run_id, "workload": domain, "task_id": task_id,
                         "family": f"{domain}:task-{task_id}", "seed": seed,
                         "stage": "development_randomized_factorial_pilot",
@@ -159,6 +162,7 @@ def main() -> None:
                         "effect_2": 0.5 * ((y01 - y00) + (y11 - y10)),
                         "interaction": y11 - y10 - y01 + y00})
     summary = {
+        "actor_budget": MAX_ACTOR_STEPS,
         "scope": "remote randomized development factorial collection; not primary or confirmatory VSR",
         "protocol": "two retrieved development memories randomized over all four exposure masks; paired task and seed",
         "requested_model": json.loads((ROOT / "results/tau_credit_protocol_v1/protocol_manifest.json").read_text())["actor_and_user_requested_model"],

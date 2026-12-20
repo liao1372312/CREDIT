@@ -7,24 +7,23 @@ endpoint configuration; logs retain hashes and usage, not conversation values.
 from __future__ import annotations
 
 import argparse
-from copy import deepcopy
 import hashlib
 import json
-import os
-from pathlib import Path
 import random
 import re
+from copy import deepcopy
+from pathlib import Path
 from time import perf_counter
-from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from .actor_budget import DEFAULT_ACTOR_DECISIONS, add_budget_argument, decision_numbers
 from .llm_remote_policy_v2 import load_config
 
 ROOT = Path(__file__).resolve().parents[1]
 TAU_SOURCE = ROOT / "vendor/tau-bench"
 POOL_ROOT = ROOT / "datasets/tau_original_credit_pool_v2"
-MAX_ACTOR_STEPS = 30
+MAX_ACTOR_STEPS = DEFAULT_ACTOR_DECISIONS
 LOCAL_QWEN = Path(
     "/home/lxc/.cache/huggingface/hub/models--Qwen--Qwen2.5-7B-Instruct/"
     "snapshots/a09a35458c702b33eeacc393d103063234e8bc28"
@@ -242,7 +241,7 @@ def install_tau_imports():
     sys.path.insert(0, str(TAU_SOURCE.resolve()))
     import tau_bench.envs.base as tau_base
     from tau_bench.envs import get_env
-    from tau_bench.types import Action, RESPOND_ACTION_NAME, SolveResult
+    from tau_bench.types import RESPOND_ACTION_NAME, Action, SolveResult
 
     active_user_client: dict[str, RemoteChat] = {}
 
@@ -258,12 +257,14 @@ def install_tau_imports():
 
 def run_episode(workload: str, task_id: int, seed: int, memory: list[dict],
                 *, env_path: Path, backend: str = "remote",
-                user_model_label: str = "configured-endpoint") -> dict:
+                user_model_label: str = "configured-endpoint",
+                actor_budget: int | None = MAX_ACTOR_STEPS, select_memory=None) -> dict:
+    turns = decision_numbers(actor_budget)
     if len(memory) > 2:
         raise ValueError("public CREDIT protocol exposes at most two memory records")
     if any(not isinstance(item.get("text"), str) for item in memory):
         raise ValueError("every exposed record must contain memory text")
-    get_env, Action, respond_name, SolveResult, active_user = install_tau_imports()
+    get_env, Action, respond_name, _solve_result, active_user = install_tau_imports()
     random.seed(seed)
     actor = make_chat(backend, env_path, seed)
     user = make_chat(backend, env_path, seed + 1)
@@ -271,6 +272,11 @@ def run_episode(workload: str, task_id: int, seed: int, memory: list[dict],
     env = get_env(workload, user_strategy="llm", user_model=user_model_label,
                   user_provider="openai", task_split="test", task_index=task_id)
     reset = env.reset(task_index=task_id)
+    initial_state = env.get_data_hash()
+    if select_memory is not None:
+        memory = select_memory(env.task.instruction)
+        if len(memory) > 2 or any(not isinstance(item.get("text"), str) for item in memory):
+            raise ValueError("retriever must return at most two text memories")
     env.wiki = env.wiki + "\n\nHistorical experience (advisory; do not copy historical values):\n" + \
         json.dumps([item["text"] for item in memory], ensure_ascii=False)
     messages = [{"role": "system", "content": env.wiki},
@@ -279,7 +285,7 @@ def run_episode(workload: str, task_id: int, seed: int, memory: list[dict],
     info = reset.info.model_dump()
     action_count = 0
     started = perf_counter()
-    for _ in range(MAX_ACTOR_STEPS):
+    for decisions in turns:
         response = actor.complete(messages, env.tools_info)
         message = response["message"]
         calls = message.get("tool_calls") or []
@@ -324,6 +330,10 @@ def run_episode(workload: str, task_id: int, seed: int, memory: list[dict],
     task = env.task
     return {
         "workload": workload, "task_id": task_id, "seed": seed,
+        "actor_budget": actor_budget, "actor_decisions": decisions,
+        "termination": "environment" if step.done else "turn_budget",
+        "simulator_seed": seed + 1, "initial_state_sha256": initial_state,
+        "initial_message_sha256": digest(reset.observation.encode()),
         "task_family": f"{workload}:task-{task_id}",
         "task_instruction_sha256": digest(task.instruction.encode()),
         "exposure_uids": [item["uid"] for item in memory],
@@ -374,9 +384,10 @@ def load_pool(domain: str) -> tuple[list[dict], dict]:
 
 
 def write_smoke(workload: str, output: Path, env_path: Path, seed: int, task_id: int,
-                backend: str) -> None:
+                backend: str, actor_budget: int | None = MAX_ACTOR_STEPS) -> None:
     pool, protocol = load_pool(workload)
-    row = run_episode(workload, task_id, seed, [], env_path=env_path, backend=backend)
+    row = run_episode(workload, task_id, seed, [], env_path=env_path, backend=backend,
+                      actor_budget=actor_budget)
     output.mkdir(parents=True, exist_ok=False)
     summary = {
         "status": "smoke only; one no-memory episode; not a CREDIT performance result",
@@ -400,8 +411,10 @@ def main() -> None:
     parser.add_argument("--backend", choices=("remote", "local-qwen"), default="remote")
     parser.add_argument("--env", type=Path, default=ROOT / ".env")
     parser.add_argument("--output", type=Path, required=True)
+    add_budget_argument(parser)
     args = parser.parse_args()
-    write_smoke(args.workload, args.output, args.env, args.seed, args.task_id, args.backend)
+    write_smoke(args.workload, args.output, args.env, args.seed, args.task_id, args.backend,
+                args.actor_budget)
 
 
 if __name__ == "__main__":

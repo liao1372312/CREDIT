@@ -26,6 +26,7 @@ import numpy as np
 from scipy.stats import binomtest
 
 from .remote_json_agent import RemoteJSONAgent
+from .actor_budget import DEFAULT_ACTOR_DECISIONS
 from .toolsandbox_local_v3 import (
     MODEL, UPSTREAM, family, fingerprint, initial_job, install_local_clock,
     local_scenarios, run_batch, upstream_imports, write,
@@ -463,7 +464,7 @@ def main() -> None:
         history = history[:2]
         development = development[:1]
         confirmation = confirmation[:1]
-    source_names = ["toolsandbox_m_followup.py", "toolsandbox_m_followup_verify.py",
+    source_names = ["toolsandbox_m_followup.py", "toolsandbox_m_followup_verify.py", "actor_budget.py",
                     "remote_json_agent.py", "toolsandbox_local_v3.py", "toolsandbox_m.py"]
     source_hashes = {name: digest(Path(__file__).with_name(name)) for name in source_names}
     for name in source_names:
@@ -489,7 +490,7 @@ def main() -> None:
         "calibration_attribution": "all paired control and treatment latency amortized over CREDIT confirmation sessions",
         "primary_latency_budget_ms": 10000,
         "latency_budgets_ms": list(LATENCY_BUDGETS_MS),
-        "maximum_tool_calls_per_session": 8, "maximum_actor_turns": 16,
+        "maximum_tool_calls_per_session": 8, "maximum_actor_turns": DEFAULT_ACTOR_DECISIONS,
         "old_confirmation_used_for": "diagnosis only; no row enters training or model selection",
         "test_frozen_before_generation": True, "provider_credentials_persisted": False,
         "known_scope_limit": "new actor seeds and disjoint hash split, but task families come from the previously observed public suite",

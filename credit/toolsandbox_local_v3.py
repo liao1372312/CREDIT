@@ -27,6 +27,7 @@ import attrs
 import dill
 import numpy as np
 
+from .actor_budget import DEFAULT_ACTOR_DECISIONS, run_actor_batch
 from .emp_binding_agent import QwenJSONAgent, parse_request
 from .user_data import digest
 
@@ -213,28 +214,16 @@ def finish(job, directory, u):
         verification_error=verification_error, tool_calls=len(job['calls']),
         latency_seconds=perf_counter() - job['began'], ending_context=value,
         ending_state_sha256=fingerprint(value), provider_drift=False)
+    if "actor_decisions" in job:
+        row.update(actor_decisions=job["actor_decisions"], actor_budget=job["actor_budget"])
     with (directory / 'episodes.jsonl').open('a') as handle:
         handle.write(json.dumps(row, ensure_ascii=False) + '\n')
     return row
 
 
-def run_batch(jobs, agent, directory, u, *, max_calls=8):
-    rows, active = [], jobs
-    for turn in range(16):
-        if not active:
-            break
-        records = agent.infer([job['chat'] for job in active])
-        remaining = []
-        for job, record in zip(active, records):
-            consume(job, record, u, max_calls)
-            if job['done']:
-                rows.append(finish(job, directory, u))
-            else:
-                remaining.append(job)
-        active = remaining
-    for job in active:
-        job['termination'] = 'turn_budget'; rows.append(finish(job, directory, u))
-    return rows
+def run_batch(jobs, agent, directory, u, *, max_calls=8, actor_budget=DEFAULT_ACTOR_DECISIONS):
+    return run_actor_batch(jobs, agent, lambda job, record: consume(job, record, u, max_calls),
+                           lambda job: finish(job, directory, u), limit=actor_budget)
 
 
 def memory_from(row, tokenizer):
@@ -361,7 +350,8 @@ def main():
     if args.pilot:
         history = ['cellular_off', 'search_phone_number_with_name']; future = ['turn_on_wifi_low_battery_mode']
     args.output.mkdir(parents=True); (args.output / 'source').mkdir()
-    names = ['toolsandbox_local_v3.py', 'emp_binding_agent.py', 'emp_binding.py', 'user_data.py']
+    names = ['toolsandbox_local_v3.py', 'actor_budget.py', 'emp_binding_agent.py',
+             'emp_binding.py', 'user_data.py']
     upstream_sources = {str(p.relative_to(args.upstream)): digest(p) for p in args.upstream.rglob('*.py')}
     protocol = {'suite': 'ToolSandbox local single-user-turn temporal reference',
         'upstream_directory': str(args.upstream.resolve()), 'upstream_commit': 'c8571d7854316d2e1c5f288e59fe1e34e53f6dd1',
@@ -370,7 +360,7 @@ def main():
         'history': history, 'future': future, 'clock': clock, 'storage_tokens': 512, 'exposure_tokens': 512,
         'retrieval_depth': 2, 'maximum_memory_pool': 3, 'extra_tool_call_budget': 256,
         'deployment_bank_memory_capacity': 2,
-        'maximum_tool_calls_per_episode': 8, 'maximum_actor_turns': 16,
+        'maximum_tool_calls_per_episode': 8, 'maximum_actor_turns': DEFAULT_ACTOR_DECISIONS,
         'CREDIT_mode': 'exact recorded-policy support gate; no general semantic transport',
         'baselines': 'LOO/MC/CMP/CAR use the same frozen retrospective training intervention table; adapted scores, not upstream ports',
         'clock_and_uuid_noise': 'fixed local benchmark clock; UUID noise paired by task and call index; no verifier changes',

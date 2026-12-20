@@ -14,7 +14,6 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from .llm_policy import SYSTEM, contexts
 from .stateful import ACTIONS
 
 
@@ -71,6 +70,8 @@ def answer_letter(content):
 
 
 def request_choice(config, prompt):
+    from .llm_policy import SYSTEM
+
     body = json.dumps({'model': config['model'],
         'messages': [{'role':'system','content':SYSTEM},{'role':'user','content':prompt}],
         'temperature':0,'max_tokens':config['max_tokens']},separators=(',',':')).encode()
@@ -104,6 +105,8 @@ def request_choice(config, prompt):
 
 
 def run(env_path,output,limit=None):
+    from .llm_policy import SYSTEM, contexts
+
     config=load_config(env_path)
     entries=list(contexts())
     if len(entries)!=336 or any(len(k)!=4 for k,_ in entries):

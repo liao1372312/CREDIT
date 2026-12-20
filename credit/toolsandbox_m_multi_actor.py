@@ -14,6 +14,7 @@ import dill
 import numpy as np
 from scipy.stats import binomtest
 
+from .actor_budget import DEFAULT_ACTOR_DECISIONS, add_budget_argument
 from .remote_json_agent import RemoteJSONAgent
 from .toolsandbox_local_v3 import (MODEL, UPSTREAM, initial_job, install_local_clock,
     local_scenarios, memory_from, run_batch, upstream_imports, write)
@@ -30,7 +31,8 @@ def session_latency(row: dict) -> float:
 
 def run_actor(seed: int, root: Path, env: Path, tokenizer_path: Path, workers: int,
               scenarios: dict, history: list[str], trajectories: list[dict], u,
-              source_hashes: dict[str, str], method_order: list[str]) -> tuple[list[dict], dict]:
+              source_hashes: dict[str, str], method_order: list[str],
+              *, actor_budget=DEFAULT_ACTOR_DECISIONS) -> tuple[list[dict], dict]:
     output = root / f"actor_seed_{seed}"
     output.mkdir()
     agent = RemoteJSONAgent(output, seed, env=env, tokenizer_path=tokenizer_path,
@@ -42,7 +44,8 @@ def run_actor(seed: int, root: Path, env: Path, tokenizer_path: Path, workers: i
     for offset in range(0, len(history), 16):
         history_rows += run_batch([initial_job(name, scenarios[name], [], u, agent.tokenizer,
                                                "history", "NoMem")
-                                   for name in history[offset:offset + 16]], agent, output, u)
+                                   for name in history[offset:offset + 16]], agent, output, u,
+                                  actor_budget=actor_budget)
     initial_pool = [note for row in sorted(history_rows, key=lambda row: history.index(row["task"]))
                     if (note := memory_from(row, agent.tokenizer)) is not None]
     write(output, "initial_memories.json", initial_pool)
@@ -51,7 +54,7 @@ def run_actor(seed: int, root: Path, env: Path, tokenizer_path: Path, workers: i
     calibration_rows = run_batch([
         initial_job(note["source_task"], scenarios[note["source_task"]], [note], u,
                     agent.tokenizer, "calibration", "single_memory_probe")
-        for note in initial_pool], agent, output, u) if initial_pool else []
+        for note in initial_pool], agent, output, u, actor_budget=actor_budget) if initial_pool else []
     calibration_by_task = {row["task"]: row for row in calibration_rows}
     causal_scores = {
         note["uid"]: continuous_score(calibration_by_task[note["source_task"]])
@@ -82,7 +85,7 @@ def run_actor(seed: int, root: Path, env: Path, tokenizer_path: Path, workers: i
                 jobs.append(initial_job(task, scenarios[task], bank, u, agent.tokenizer,
                                         "multi_session_test", method))
                 metadata[task] = (trajectory, pool, bank, [note["uid"] for note in pool])
-            rows = run_batch(jobs, agent, output, u)
+            rows = run_batch(jobs, agent, output, u, actor_budget=actor_budget)
             for row in rows:
                 trajectory, pool, bank, before = metadata[row["task"]]
                 note = memory_from(row, agent.tokenizer)
@@ -195,6 +198,7 @@ def main() -> None:
     parser.add_argument("--actor-seeds", type=int, nargs="+", default=[101, 203, 307])
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--limit-trajectories", type=int)
+    add_budget_argument(parser)
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError("use a fresh output directory")
@@ -211,7 +215,7 @@ def main() -> None:
     if args.limit_trajectories is not None:
         trajectories = trajectories[:args.limit_trajectories]
         future = [task for trajectory in trajectories for task in trajectory["sessions"]]
-    source_names = ["toolsandbox_m_multi_actor.py", "remote_json_agent.py",
+    source_names = ["toolsandbox_m_multi_actor.py", "remote_json_agent.py", "actor_budget.py",
                     "toolsandbox_m_multi_actor_verify.py", "toolsandbox_m.py",
                     "toolsandbox_local_v3.py"]
     source_hashes = {name: digest(Path(__file__).with_name(name)) for name in source_names}
@@ -231,7 +235,7 @@ def main() -> None:
         "actor_seeds": args.actor_seeds, "temperature": 0.2,
         "method_execution_orders": method_orders,
         "memory_capacity": 2, "maximum_tool_calls_per_session": 8,
-        "maximum_actor_turns": 16, "clock": clock, "methods": list(METHODS),
+        "maximum_actor_turns": args.actor_budget, "clock": clock, "methods": list(METHODS),
         "latency_budgets_ms": list(LATENCY_BUDGETS_MS), "primary_latency_budget_ms": 10000,
         "latency_scope": "measured closed-provider HTTPS chat-completion latency; ToolSandbox tools remain local",
         "latency_cost_attribution": "exclude common history; amortize CREDIT-only calibration latency across its 40 test sessions per actor",
@@ -249,7 +253,7 @@ def main() -> None:
     for seed in args.actor_seeds:
         sessions, actor_summary = run_actor(seed, args.output, args.env, args.tokenizer,
             args.workers, scenarios, history, trajectories, u, source_hashes,
-            method_orders[str(seed)])
+            method_orders[str(seed)], actor_budget=args.actor_budget)
         all_sessions.extend(sessions)
         actor_summaries.append(actor_summary)
     with (args.output / "sessions.jsonl").open("w") as stream:

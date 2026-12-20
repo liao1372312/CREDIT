@@ -25,6 +25,7 @@ import numpy as np
 from scipy.stats import binomtest
 from transformers import AutoTokenizer
 
+from .actor_budget import DEFAULT_ACTOR_DECISIONS, add_budget_argument, run_actor_batch
 from .remote_json_agent import RemoteJSONAgent
 from . import toolsandbox_local_v3 as adapter
 from . import toolsandbox_m_contract_fast_v3 as executor
@@ -41,7 +42,7 @@ TEST_SEEDS = (4103, 4127, 4133, 4153, 4157, 4177)
 SMOKE_SEED = 3999
 B0 = 768
 BUDGET_MULTIPLIERS = (0.25, 0.5, 1.0, 2.0)
-MAX_MODEL_TURNS = 12
+MAX_MODEL_TURNS = DEFAULT_ACTOR_DECISIONS
 MAX_TOOL_CALLS = 12
 BOOTSTRAP_SEED = 291_001
 BOOTSTRAP_REPS = 20_000
@@ -200,23 +201,13 @@ def run_jobs(specs: list[dict], agent: RemoteJSONAgent, directory: Path, scenari
                              agent.tokenizer, spec["stage"], spec["label"])
         jobs.append(job)
         metadata[spec["label"]] = spec
-    rows, active = [], jobs
-    for _ in range(MAX_MODEL_TURNS):
-        if not active:
-            break
-        generations = agent.infer([job["chat"] for job in active])
-        remaining = []
-        for job, generation in zip(active, generations):
-            executor.consume_fast(job, generation, u, MAX_TOOL_CALLS,
-                                  queries[job["task"]])
-            if job["done"]:
-                rows.append(adapter.finish(job, directory, u))
-            else:
-                remaining.append(job)
-        active = remaining
-    for job in active:
-        job["termination"] = "turn_budget"
-        rows.append(adapter.finish(job, directory, u))
+    rows = run_actor_batch(
+        jobs, agent,
+        lambda job, generation: executor.consume_fast(
+            job, generation, u, MAX_TOOL_CALLS, queries[job["task"]]),
+        lambda job: adapter.finish(job, directory, u),
+        limit=getattr(agent, "actor_budget", MAX_MODEL_TURNS),
+    )
     enriched = []
     for row in rows:
         spec = metadata[row["method"]]
@@ -441,7 +432,7 @@ def prepare(args) -> None:
                           "Full CREDIT vs Direct-Sandbox"],
         "multiplicity": "Holm over three family-level exact sign tests",
         "same_actor_executor": True, "temperature": 0.0,
-        "maximum_model_turns": MAX_MODEL_TURNS, "maximum_tool_calls": MAX_TOOL_CALLS,
+        "maximum_model_turns": getattr(args, "actor_budget", MAX_MODEL_TURNS), "maximum_tool_calls": MAX_TOOL_CALLS,
         "exact_prompt_cache": False, "provider_credentials_persisted": False,
         "memory_pool_source": str(args.memory_pool),
         "memory_pool_sha256": sha_file(args.memory_pool), "memory_pool_size": len(pool),
@@ -452,7 +443,7 @@ def prepare(args) -> None:
     write(args.output / "frozen_protocol.json", protocol)
     write(args.output / "memory_pool.json", pool)
     write(args.output / "queries.json", queries)
-    for name in ("experiment_tables_public.py", "toolsandbox_local_v3.py",
+    for name in ("experiment_tables_public.py", "actor_budget.py", "toolsandbox_local_v3.py",
                  "toolsandbox_m_contract_fast_v3.py", "remote_json_agent.py"):
         source = Path(__file__).with_name(name)
         shutil.copy2(source, args.output / "source" / name)
@@ -474,6 +465,7 @@ def make_agent(directory: Path, seed: int, args) -> RemoteJSONAgent:
     agent = RemoteJSONAgent(directory, seed, env=args.env, tokenizer_path=args.tokenizer,
                             temperature=0.0, max_new_tokens=384, workers=args.workers,
                             exact_prompt_cache=False)
+    agent.actor_budget = getattr(args, "actor_budget", MAX_MODEL_TURNS)
     agent.manifest["benchmark"] = "CREDIT new public ToolSandbox tables"
     return agent
 
@@ -498,6 +490,8 @@ def run(args) -> None:
     pool_by_uid = {row["uid"]: row for row in pool}
     protocol = json.loads((args.output / "frozen_protocol.json").read_text())
 
+    if protocol["maximum_model_turns"] != getattr(args, "actor_budget", MAX_MODEL_TURNS):
+        raise ValueError("Actor budget differs from the frozen protocol")
     adapt_dir = args.output / "adaptation"
     agent = make_agent(adapt_dir, ADAPT_SEED, args)
     adapt_rows = run_jobs(protocol["adaptation_plan"], agent, adapt_dir, scenarios,
@@ -724,6 +718,7 @@ def main() -> None:
     parser.add_argument("--tokenizer", type=Path, default=adapter.MODEL)
     parser.add_argument("--env", type=Path, default=Path(".env"))
     parser.add_argument("--workers", type=int, default=8)
+    add_budget_argument(parser)
     args = parser.parse_args()
     if args.command == "prepare": prepare(args)
     elif args.command == "smoke": smoke(args)

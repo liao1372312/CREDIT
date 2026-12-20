@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from .llm_remote_policy_v2 import load_config
-from .tau_credit_runner import POOL_ROOT, ROOT
+from .tau_credit_runner import MAX_ACTOR_STEPS, POOL_ROOT, ROOT
 
 
 def sha256(raw: bytes) -> str:
@@ -57,6 +57,7 @@ def main() -> None:
             },
         }
     files = [
+        "credit/actor_budget.py",
         "credit/tau_credit_runner.py",
         "credit/tau_historical_credit_pool.py",
         "credit/tau_credit_protocol_manifest.py",
@@ -83,7 +84,7 @@ def main() -> None:
         }
     result = {
         "protocol": "tau-original-CREDIT-64-v1",
-        "status": "development randomized factorial complete (436/436); fresh certification and final-test CREDIT collection remain pending",
+        "status": "configured execution protocol",
         "benchmark_repository": source["source_repository"],
         "benchmark_commit": source["source_commit"],
         "history_source_sha256": source["workloads"],
@@ -110,16 +111,13 @@ def main() -> None:
         "historical_factorial_endpoint_sha256": "8350a46cba5dae5daf04685d754664810f0dc8753cbaa51d27b359cdf06a5c37",
         "current_configured_model": config["model"],
         "credential_value_recorded": False,
-        "task_max_actor_steps": 30,
+        "task_max_actor_steps": MAX_ACTOR_STEPS,
+        "historical_factorial_actor_budget": factorial_summary.get("actor_budget", "not recorded"),
         "historical_collection_issue": "An earlier live user-simulator request returned HTTP 403 for insufficient token quota. The later development factorial completed; this historical failure is not evidence that the current endpoint is unavailable.",
         "workloads": workloads,
         "local_qwen_smoke": local_smoke,
-        "source_code_sha256": {
-            name: (factorial_audit.get("runner_sha256")
-                   if name == "credit/tau_credit_runner.py" and factorial_audit
-                   else sha256((ROOT / name).read_bytes()))
-            for name in files
-        },
+        "source_code_sha256": {name: sha256((ROOT / name).read_bytes()) for name in files},
+        "historical_factorial_runner_sha256": factorial_audit.get("runner_sha256"),
         "claims_not_supported_yet": [
             "confirmatory CREDIT VSR on the new 64-record protocol",
             "capacity sensitivity VSR for the 64-record pool",

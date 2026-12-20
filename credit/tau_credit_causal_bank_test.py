@@ -8,16 +8,19 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import random
 import re
 from collections import defaultdict
 from pathlib import Path
-from time import perf_counter
 
+from .actor_budget import add_budget_argument
 from .tau_credit_runner import (
-    MAX_ACTOR_STEPS, POOL_ROOT, ROOT, digest, install_tau_imports, load_pool, make_chat,
+    MAX_ACTOR_STEPS,
+    POOL_ROOT,
+    ROOT,
+    digest,
+    load_pool,
+    run_episode,
 )
-
 
 PROTOCOL = "tau-original-CREDIT-causal-bank-test-v1"
 SOURCE_SUMMARY = ROOT / "results/tau_credit_balanced_factorial_dev_v1/summary.json"
@@ -92,83 +95,11 @@ def test_seed(domain: str, task_id: int) -> int:
 
 
 def run_selected_episode(domain: str, task_id: int, seed: int, bank: list[dict],
-                         scores: dict, env_path: Path) -> dict:
-    """Run one task and retrieve only after reading its instruction."""
-    get_env, Action, respond_name, _SolveResult, active_user = install_tau_imports()
-    random.seed(seed)
-    actor = make_chat("remote", env_path, seed)
-    user = make_chat("remote", env_path, seed + 1)
-    active_user["client"] = user
-    env = get_env(domain, user_strategy="llm", user_model="configured-endpoint",
-                  user_provider="openai", task_split="test", task_index=task_id)
-    reset = env.reset(task_index=task_id)
-    memory = retrieve(bank, scores, env.task.instruction)
-    if len(memory) > 2:
-        raise AssertionError("retriever exceeded the frozen exposure limit")
-    env.wiki = env.wiki + "\n\nHistorical experience (advisory; do not copy historical values):\n" + \
-        json.dumps([item["text"] for item in memory], ensure_ascii=False)
-    messages = [{"role": "system", "content": env.wiki},
-                {"role": "user", "content": reset.observation}]
-    reward = 0.0
-    info = reset.info.model_dump()
-    action_count = 0
-    started = perf_counter()
-    for _ in range(MAX_ACTOR_STEPS):
-        response = actor.complete(messages, env.tools_info)
-        message = response["message"]
-        calls = message.get("tool_calls") or []
-        if calls:
-            call = calls[0]
-            fn = call.get("function") or {}
-            args = fn.get("arguments") or {}
-            if isinstance(args, str):
-                args = json.loads(args)
-            if not isinstance(args, dict):
-                raise ValueError("model tool arguments are not a JSON object")
-            step = env.step(Action(name=fn["name"], kwargs=args))
-            action_count += 1
-            reward = float(step.reward)
-            info = {**info, **step.info.model_dump()}
-            assistant_message = dict(message)
-            assistant_message["tool_calls"] = [call]
-            messages.extend([
-                assistant_message,
-                {"role": "tool", "tool_call_id": call.get("id") or "tau-call",
-                 "name": fn["name"], "content": step.observation},
-            ])
-        else:
-            step = env.step(Action(name=respond_name,
-                                   kwargs={"content": message.get("content") or ""}))
-            messages.append(message)
-            reward = float(step.reward)
-            info = {**info, **step.info.model_dump()}
-            messages.append({"role": "user", "content": step.observation})
-        if step.done:
-            break
-    task = env.task
-    all_records = actor.records + user.records
-    return {
-        "workload": domain, "task_id": task_id, "seed": seed,
-        "task_family": f"{domain}:task-{task_id}",
-        "task_instruction_sha256": digest(task.instruction.encode()),
-        "exposure_uids": [item["uid"] for item in memory],
-        "reward": reward, "success": bool(reward >= 1.0 - 1e-9),
-        "actor_generations": len(actor.records),
-        "user_simulator_generations": len(user.records),
-        "tool_calls": action_count,
-        "prompt_tokens": sum(int((r.get("usage") or {}).get("prompt_tokens") or 0)
-                             for r in all_records),
-        "completion_tokens": sum(int((r.get("usage") or {}).get("completion_tokens") or 0)
-                                 for r in all_records),
-        "http_attempts": sum(int(r.get("network_attempts", 1)) for r in all_records),
-        "request_hashes": [r["request_sha256"] for r in all_records],
-        "provider_models": sorted({r["provider_model"] for r in all_records}),
-        "duration_seconds": perf_counter() - started,
-        "executor": "pinned original tau-bench local tool/state/evaluator",
-        "backend": "remote",
-        "evaluator_info_sha256": digest(json.dumps(info, ensure_ascii=False,
-                                                     sort_keys=True, default=str).encode()),
-    }
+                         scores: dict, env_path: Path, *, actor_budget=MAX_ACTOR_STEPS) -> dict:
+    """Use the shared rollout loop and retrieve only after the task reset."""
+    return run_episode(domain, task_id, seed, [], env_path=env_path,
+                       actor_budget=actor_budget,
+                       select_memory=lambda instruction: retrieve(bank, scores, instruction))
 
 
 def read_rows(path: Path) -> list[dict]:
@@ -197,6 +128,7 @@ def summarize(rows: list[dict], protocol: dict) -> dict:
         }
     return {
         "protocol": PROTOCOL,
+        "actor_budget": protocol["actor_budget"],
         "scope": "development-frozen CREDIT causal bank; held-out tasks; no comparator methods; no fresh certification",
         "planned_episodes": sum(len(v) for v in protocol["test_task_ids"].values()),
         "completed_episodes": len(completed),
@@ -216,6 +148,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=OUTPUT_DEFAULT)
     parser.add_argument("--env", type=Path, default=ROOT / ".env")
+    add_budget_argument(parser)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     summary_path = args.output / "summary.json"
@@ -232,6 +165,7 @@ def main() -> None:
     protocol = {
         "protocol": PROTOCOL,
         "frozen_before_test": True,
+        "actor_budget": args.actor_budget,
         "source_factorial_sha256": digest(SOURCE_SUMMARY.read_bytes()),
         "pool_split_manifest_sha256": digest((POOL_ROOT / "split_manifest.json").read_bytes()),
         "selection": "per-record mean randomized factorial treatment effect, shrunk by n/(n+4); exact 0/1 knapsack under C=floor(L/2)",
@@ -261,6 +195,8 @@ def main() -> None:
     else:
         frozen_path.write_text(json.dumps(protocol, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
     rows = read_rows(episodes_path)
+    if any("actor_budget" not in row or row["actor_budget"] != args.actor_budget for row in rows):
+        raise ValueError("cannot resume episodes with a different or unknown Actor budget")
     latest = {row["run_id"]: row for row in rows}
     if any(row["status"] != "completed" for row in latest.values()):
         raise RuntimeError("this output directory contains a failed attempt; use a new output directory after fixing the endpoint")
@@ -278,13 +214,15 @@ def main() -> None:
             retained = banks[domain]
             scores = score_maps[domain]
             try:
-                episode = run_selected_episode(domain, task_id, seed, retained, scores, args.env)
+                episode = run_selected_episode(domain, task_id, seed, retained, scores, args.env,
+                                               actor_budget=args.actor_budget)
                 record = {"run_id": run_id, "workload": domain, "task_id": task_id,
                           "seed": seed, "status": "completed", "episode": episode}
             except Exception as exc:
                 record = {"run_id": run_id, "workload": domain, "task_id": task_id,
                           "seed": seed, "status": "failed",
                           "error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+            record["actor_budget"] = args.actor_budget
             out.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
             out.flush()
             latest[run_id] = record
