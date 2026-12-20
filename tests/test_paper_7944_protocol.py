@@ -8,7 +8,7 @@ from credit.paper_7944_protocol import (AttemptBook, CatalogFactory, PAPER_7944,
                                         validate_source_groups, validate_task_splits)
 from credit.paper_7944_runtime import (FrozenAttemptStore, PaperRetriever,
                                        PhysicalRequest, PhysicalRequestLedger)
-from credit.paper_7944_analysis import paired_cluster_interval
+from credit.paper_7944_analysis import format_table4_interval, paired_cluster_interval
 from credit.v3.drift import transfer_level
 from credit.v3.inference import certify_registered, ppi
 from credit.v3.selection import BankSelector, Ledger
@@ -84,6 +84,45 @@ class PaperProtocolTests(unittest.TestCase):
         self.assertEqual(result["source_groups"], 30)
         self.assertLessEqual(result["lower_95"], 0.1)
         self.assertGreaterEqual(result["upper_95"], 0.1)
+
+    def test_table4_bootstrap_se_keeps_unequal_groups_paired(self):
+        # One large group gains on every episode. Fourteen smaller groups lose.
+        # Counting copies of the large group gives an independent replicate formula.
+        groups = np.repeat([f"g{i:02}" for i in range(15)], [600] + [100] * 14)
+        candidate = (groups == "g00").astype(int)
+        baseline = 1 - candidate
+        result = paired_cluster_interval(baseline, candidate, groups,
+                                         workload="Airline", seed=73)
+        draws = np.random.default_rng(73).integers(0, 15, size=(10_000, 15))
+        copies = (draws == 0).sum(axis=1)
+        gains, losses = 600 * copies, 100 * (15 - copies)
+        replicates = (gains - losses) / (gains + losses)
+        se = float(np.std(replicates, ddof=1))
+        self.assertAlmostEqual(result["paired_difference"], -0.4)
+        self.assertAlmostEqual(result["bootstrap_se"], se, places=13)
+        self.assertAlmostEqual(result["half_width_95"], 1.96 * se)
+        self.assertAlmostEqual(result["lower_95"], -0.4 - 1.96 * se)
+        self.assertAlmostEqual(result["upper_95"], -0.4 + 1.96 * se)
+        self.assertEqual(result["display_pp"], format_table4_interval(-0.4, 1.96 * se))
+
+    def test_table4_rounds_the_half_width_once_in_percentage_points(self):
+        # At a tie, rounding endpoints independently would break symmetry.
+        row = format_table4_interval(0.0125, 0.00725)
+        self.assertEqual(row["gain"], "+1.25")
+        self.assertEqual(row["half_width_95"], "0.75")
+        self.assertEqual(row["ci_95"], "[0.50, 2.00]")
+        self.assertEqual(format_table4_interval(0.0125, 0.007249)["ci_95"],
+                         "[0.55, 1.95]")
+        self.assertEqual(format_table4_interval(-0.0125, 0.0151)["ci_95"],
+                         "[-2.75, 0.25]")
+
+    def test_table4_identical_pairs_have_zero_uncertainty(self):
+        outcomes = np.arange(2000) % 2
+        groups = [f"g{i % 22}" for i in range(2000)]
+        result = paired_cluster_interval(outcomes, outcomes, groups, workload="Retail", seed=3)
+        self.assertEqual(result["bootstrap_se"], 0.0)
+        self.assertEqual(result["lower_95"], result["upper_95"])
+        self.assertEqual(result["display_pp"]["ci_95"], "[0.00, 0.00]")
 
     def test_lifetime_error_spending_and_guard(self):
         estimates = {"protected": ppi([0.2] * 200, [0.0] * 200, [0.0] * 2000)}
